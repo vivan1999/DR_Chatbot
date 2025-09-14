@@ -1,56 +1,87 @@
 import streamlit as st
-from openai import OpenAI
+from PIL import Image
+from transformers import BlipProcessor, BlipForQuestionAnswering
+import torch
+from ultralytics import YOLO
+import os
+from torchvision import transforms, models
+import torch.nn as nn
+
 
 # Show title and description.
-st.title("💬 Chatbot")
-st.write(
-    "This is a simple chatbot that uses OpenAI's GPT-3.5 model to generate responses. "
-    "To use this app, you need to provide an OpenAI API key, which you can get [here](https://platform.openai.com/account/api-keys). "
-    "You can also learn how to build this app step by step by [following our tutorial](https://docs.streamlit.io/develop/tutorials/llms/build-conversational-apps)."
-)
+st.title("Diabetic Retinopathy")
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# --- Load Models ---
+@st.cache_resource
+def load_models():
+    blip_processor = BlipProcessor.from_pretrained("Salesforce/blip-vqa-base")
+    blip_model = BlipForQuestionAnswering.from_pretrained("BlipModel/").to(device)
+    yolo = YOLO("best.pt")
+    classification_model = models.resnet18(pretrained=False)
+    classification_model.fc = nn.Linear(classification_model.fc.in_features, 9)  # 4 classes
+    classification_model.load_state_dict(torch.load("dr_severity_resnet.pth", map_location=torch.device("cpu")))
+    classification_model.to(device)
+    return blip_processor, blip_model, yolo, classification_model
 
-# Ask user for their OpenAI API key via `st.text_input`.
-# Alternatively, you can store the API key in `./.streamlit/secrets.toml` and access it
-# via `st.secrets`, see https://docs.streamlit.io/develop/concepts/connections/secrets-management
-openai_api_key = st.text_input("OpenAI API Key", type="password")
-if not openai_api_key:
-    st.info("Please add your OpenAI API key to continue.", icon="🗝️")
-else:
+processor, blip_model, yolo_model, classification_model = load_models()
 
-    # Create an OpenAI client.
-    client = OpenAI(api_key=openai_api_key)
+# --- Inference Functions ---
+def run_yolo(image_path):
+    results = yolo_model.predict(image_path, save=True, imgsz=640, conf=0.3, project="runs/detect",  name="inference", exist_ok=True )
+    output_dir = "runs/detect/inference"
+    detected_img_path = os.path.join(output_dir, os.path.basename(image_path).replace(".png", ".jpg"))
+    return detected_img_path
 
-    # Create a session state variable to store the chat messages. This ensures that the
-    # messages persist across reruns.
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
+def classify_dr(image_path):
+    classification_model.eval()
+    transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                         std=[0.229, 0.224, 0.225])])
+    class_names = ["1. No DR signs","2. Mild (or early) NPDR","3. Moderate NPDR","4. Severe NPDR","5. Very Severe NPDR","6. PDR","7. Advanced PDR"]
+    image = Image.open(image_path).convert("RGB")
+    input_tensor = transform(image).unsqueeze(0).to(device)
+    output = classification_model(input_tensor)
+    _, pred = torch.max(output, 1)
+    class_label = class_names[pred.item()]
+    return class_label
 
-    # Display the existing chat messages via `st.chat_message`.
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+def ask_blip(image_path, question):
+    image = Image.open(image_path).convert("RGB")
+    encoding = processor(image, question, return_tensors="pt").to(device)
+    outputs = blip_model.generate(**encoding,max_new_tokens=500)
+    return processor.decode(outputs[0], skip_special_tokens=True)
 
-    # Create a chat input field to allow the user to enter a message. This will display
-    # automatically at the bottom of the page.
-    if prompt := st.chat_input("What is up?"):
+# --- Streamlit UI ---
+st.title("VQA Assistant")
 
-        # Store and display the current prompt.
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+uploaded_file = st.file_uploader("Upload a retina image", type=["png", "jpg", "jpeg"])
 
-        # Generate a response using the OpenAI API.
-        stream = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state.messages
-            ],
-            stream=True,
-        )
+if uploaded_file:
+    image_path = os.path.join("uploads", uploaded_file.name)
+    os.makedirs("uploads", exist_ok=True)
+    with open(image_path, "wb") as f:
+        f.write(uploaded_file.read())
 
-        # Stream the response to the chat using `st.write_stream`, then store it in 
-        # session state.
-        with st.chat_message("assistant"):
-            response = st.write_stream(stream)
-        st.session_state.messages.append({"role": "assistant", "content": response})
+    st.image(image_path, caption="Original Image")
+
+    if "cached_img_path" not in st.session_state or st.session_state.cached_img_path != image_path:
+        st.session_state.detected_img = run_yolo(image_path)
+        st.session_state.classification = classify_dr(image_path)
+        st.session_state.cached_img_path = image_path
+        st.success("✅ YOLO Segmentation and Classification processed!")
+    
+    st.image(st.session_state.detected_img, caption="📍 YOLO Output", use_container_width=True)
+    st.markdown(f"**📋 DR Severity (Classification):** `{st.session_state.classification}`")
+
+    with st.form("ask_vqa"):
+        user_question = st.text_input("Ask a question about the image:")
+        submit = st.form_submit_button("Ask")
+
+        if submit and user_question:
+            answer = ask_blip(image_path, user_question)
+            st.markdown(f"** VQA Answer: ** {answer}")
+    
+    st.markdown("-- Need More Info? Ask again. --")
+    st.markdown("⬆ OR Upload a new image above to start over.")

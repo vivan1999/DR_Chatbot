@@ -1,2 +1,8 @@
 streamlit
-openai
+torch
+torchvision
+transformers
+Pillow
+opencv-python
+matplotlib
+ultralytics
