@@ -18,7 +18,7 @@ def load_models():
     blip_model = BlipForQuestionAnswering.from_pretrained("BlipModel/").to(device)
     yolo = YOLO("best.pt")
     classification_model = models.resnet18(pretrained=False)
-    classification_model.fc = nn.Linear(classification_model.fc.in_features, 9)  # 4 classes
+    classification_model.fc = nn.Linear(classification_model.fc.in_features, 7)  # 7 classes
     classification_model.load_state_dict(torch.load("dr_severity_resnet.pth", map_location=torch.device("cpu")))
     classification_model.to(device)
     return blip_processor, blip_model, yolo, classification_model
@@ -50,7 +50,7 @@ def classify_dr(image_path):
 def ask_blip(image_path, question):
     image = Image.open(image_path).convert("RGB")
     encoding = processor(image, question, return_tensors="pt").to(device)
-    outputs = blip_model.generate(**encoding,max_new_tokens=500)
+    outputs = blip_model.generate(**encoding,max_new_tokens=1000000)
     return processor.decode(outputs[0], skip_special_tokens=True)
 
 # --- Streamlit UI ---
@@ -73,7 +73,7 @@ if uploaded_file:
         st.success("✅ YOLO Segmentation and Classification processed!")
     
     st.image(st.session_state.detected_img, caption="📍 YOLO Output", use_container_width=True)
-    st.markdown(f"**📋 DR Severity (Classification):** `{st.session_state.classification}`")
+    st.markdown(f"** DR Severity (Classification):** `{st.session_state.classification}`")
 
     with st.form("ask_vqa"):
         user_question = st.text_input("Ask a question about the image:")
