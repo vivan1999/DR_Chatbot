@@ -1,7 +1,7 @@
 .streamlit/secrets.toml
-BlipModel
-best.pt 
-dr_severity_resnet.pth
+*.bin
+*.pt
+*.pth
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
